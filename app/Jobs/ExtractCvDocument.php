@@ -21,7 +21,7 @@ class ExtractCvDocument implements ShouldQueue
 
     public int $tries = 3;
 
-    public array $backoff = [10, 30, 60];
+    public array $backoff = [10, 30];
 
     public function __construct(
         public readonly int $cvDocumentId
@@ -37,33 +37,25 @@ class ExtractCvDocument implements ShouldQueue
         }
 
         $document->update([
-            'processing_status' => 'processing',
+            'processing_status' => CvProcessingStatus::PROCESSING,
         ]);
 
-        try {
-            $extractedText = $extractor->extract($document);
+        $extractedText = $extractor->extract($document);
 
-            $document->update([
-                'extracted_text' => $extractedText,
-                'processing_status' => 'completed',
-                'extracted_at' => now(),
-            ]);
-        } catch (Throwable $exception) {
-            $document->update([
-                'processing_status' => 'failed',
-            ]);
-
-            throw $exception;
-        }
+        $document->update([
+            'extracted_text' => $extractedText,
+            'processing_status' => CvProcessingStatus::COMPLETED,
+            'extracted_at' => now(),
+        ]);
     }
 
     public function failed(?Throwable $exception): void
     {
         CvDocument::query()
             ->whereKey($this->cvDocumentId)
-            ->where('processing_status', '!=', 'completed')
+            ->where('processing_status', '!=', CvProcessingStatus::COMPLETED->value)
             ->update([
-                'processing_status' => 'failed',
+                'processing_status' => CvProcessingStatus::FAILED,
             ]);
     }
 }
