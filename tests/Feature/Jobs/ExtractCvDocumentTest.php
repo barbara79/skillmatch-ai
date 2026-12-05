@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Jobs;
 
+use App\AI\Agents\CvExtractorAgent;
 use App\Enums\CvDocumentType;
 use App\Enums\CvProcessingStatus;
 use App\Jobs\ExtractCvDocument;
@@ -53,7 +54,15 @@ class ExtractCvDocumentTest extends TestCase
 
         $this->app->instance(CvDocumentExtractionService::class, $extractor);
 
-        (new ExtractCvDocument($this->document->id))->handle($extractor);
+        $cvExtractor = Mockery::mock(CvExtractorAgent::class);
+
+        $cvExtractor->shouldReceive('extract')
+            ->once()
+            ->with('Senior PHP developer with Laravel experience.')
+            ->andReturn($this->validStructuredData());
+
+        (new ExtractCvDocument($this->document->id))
+             ->handle($extractor, $cvExtractor);
 
         $this->document->refresh();
 
@@ -67,6 +76,16 @@ class ExtractCvDocumentTest extends TestCase
             $this->document->extracted_text
         );
 
+        $this->assertSame(
+            $this->validStructuredData(),
+            $this->document->extracted_data
+        );
+
+        $this->assertSame(
+            '1.0',
+            $this->document->extraction_schema_version
+        );
+
         $this->assertNotNull($this->document->extracted_at);
     }
 
@@ -78,9 +97,14 @@ class ExtractCvDocumentTest extends TestCase
             ->once()
             ->andThrow(new RuntimeException('Extraction failed'));
 
+        $cvExtractor = Mockery::mock(CvExtractorAgent::class);
+        $cvExtractor->shouldNotReceive('extract');
+
+        $job = (new ExtractCvDocument($this->document->id));
+
         try {
-            (new ExtractCvDocument($this->document->id))->handle($extractor);
-            $this->fail('Expected extraction to throw an exception.');
+            $job->handle($extractor, $cvExtractor);
+            $this->fail('Expected the first extraction attempt to throw.');
         } catch (RuntimeException $exception) {
             $this->assertSame('Extraction failed', $exception->getMessage());
         }
@@ -96,21 +120,24 @@ class ExtractCvDocumentTest extends TestCase
     public function test_a_subsequent_successful_attempt_marks_the_document_as_completed(): void
     {
         $extractor = Mockery::mock(CvDocumentExtractionService::class);
+        $cvExtractor = Mockery::mock(CvExtractorAgent::class);
 
         $extractor->shouldReceive('extract')
-            ->once()
-            ->ordered()
-            ->andThrow(new RuntimeException('Temporary extraction failure'));
+            ->twice()
+            ->andReturnUsing(
+                fn () => throw new RuntimeException('Temporary extraction failure'),
+                fn () => 'Recovered extraction result.'
+            );
 
-        $extractor->shouldReceive('extract')
+        $cvExtractor->shouldReceive('extract')
             ->once()
-            ->ordered()
-            ->andReturn('Recovered extraction result.');
+            ->with('Recovered extraction result.')
+            ->andReturn($this->validStructuredData());
 
         $job = new ExtractCvDocument($this->document->id);
 
         try {
-            $job->handle($extractor);
+            $job->handle($extractor, $cvExtractor);
             $this->fail('Expected the first extraction attempt to throw.');
         } catch (RuntimeException $exception) {
             $this->assertSame('Temporary extraction failure', $exception->getMessage());
@@ -121,7 +148,7 @@ class ExtractCvDocumentTest extends TestCase
             $this->document->fresh()->processing_status
         );
 
-        $job->handle($extractor);
+        $job->handle($extractor, $cvExtractor);
 
         $this->assertSame(
             CvProcessingStatus::COMPLETED,
@@ -168,16 +195,37 @@ class ExtractCvDocumentTest extends TestCase
             'extracted_text' => 'Already extracted',
         ]);
 
-
         $extractor = Mockery::mock(CvDocumentExtractionService::class);
-
         $extractor->shouldNotReceive('extract');
 
-        (new ExtractCvDocument($this->document->id))->handle($extractor);
+        $cvExtractor = Mockery::mock(CvExtractorAgent::class);
+        $cvExtractor->shouldNotReceive('extract');
+
+        (new ExtractCvDocument($this->document->id))
+            ->handle($extractor, $cvExtractor);
 
         $this->assertSame(
             'Already extracted',
             $this->document->fresh()->extracted_text
         );
+    }
+
+    private function validStructuredData(): array
+    {
+        return [
+            'schema_version' => '1.0',
+            'professional_profile' => [
+                'headline' => 'PHP Backend Developer',
+                'summary' => 'Backend developer with PHP experience.',
+                'seniority' => 'senior',
+            ],
+            'experiences' => [],
+            'skills' => [],
+            'projects' => [],
+            'education' => [],
+            'languages' => [],
+            'certifications' => [],
+            'uncertainties' => [],
+        ];
     }
 }

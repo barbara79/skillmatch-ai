@@ -2,18 +2,22 @@
 
 namespace Tests\Feature\Services;
 
+use App\AI\Agents\CvExtractorAgent;
 use App\Enums\CvDocumentType;
 use App\Enums\CvProcessingStatus;
 use App\Jobs\ExtractCvDocument;
 use App\Models\CandidateProfile;
 use App\Models\User;
+use App\Services\CvDocumentExtractionService;
 use App\Services\CvDocumentService;
 use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Mockery;
 use Tests\TestCase;
+use RuntimeException;
 
 class CvDocumentServiceTest extends TestCase
 {
@@ -188,5 +192,56 @@ class CvDocumentServiceTest extends TestCase
 
         Storage::disk('candidate_documents')
             ->assertMissing($path);
+    }
+
+    public function test_ai_extraction_failure_does_not_complete_the_document(): void
+    {
+        $extractor = Mockery::mock(CvDocumentExtractionService::class);
+
+        $extractor->shouldReceive('extract')
+            ->once()
+            ->andReturn('Senior PHP developer with Laravel experience.');
+
+        $cvExtractor = Mockery::mock(CvExtractorAgent::class);
+
+        $cvExtractor->shouldReceive('extract')
+            ->once()
+            ->andThrow(new RuntimeException('AI extraction failed'));
+
+        $profile = User::factory()
+            ->create()
+            ->candidateProfile()
+            ->create();
+
+        $document = $profile->cvDocuments()->create([
+            'document_type' => CvDocumentType::MASTER,
+            'original_filename' => 'master-cv.pdf',
+            'disk' => 'candidate_documents',
+            'path' => 'candidate-1/master-cv.pdf',
+            'mime_type' => 'application/pdf',
+            'file_size' => 100,
+            'processing_status' => CvProcessingStatus::PENDING,
+        ]);
+
+        $job = new ExtractCvDocument($document->id);
+
+        try {
+            $job->handle($extractor, $cvExtractor);
+            $this->fail('Expected AI extraction to throw an exception.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('AI extraction failed', $exception->getMessage());
+        }
+
+        $document = $document->fresh();
+
+        $this->assertSame(
+            CvProcessingStatus::PROCESSING,
+            $document->processing_status
+        );
+
+        $this->assertNull($document->extracted_text);
+        $this->assertNull($document->extracted_data);
+        $this->assertNull($document->extraction_schema_version);
+        $this->assertNull($document->extracted_at);
     }
 }
