@@ -3,6 +3,8 @@
 namespace App\Providers;
 
 use Illuminate\Support\ServiceProvider;
+use App\AI\Contracts\StructuredOutputProvider;
+use App\AI\Providers\GeminiStructuredOutputProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -11,7 +13,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->bind(
+            StructuredOutputProvider::class,
+            GeminiStructuredOutputProvider::class
+        );
     }
 
     /**

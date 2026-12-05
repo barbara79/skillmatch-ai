@@ -2,6 +2,8 @@
 
 namespace App\Jobs;
 
+use App\AI\Agents\CvExtractorAgent;
+use App\Enums\CvProcessingStatus;
 use App\Models\CvDocument;
 use App\Services\CvDocumentExtractionService;
 use Illuminate\Bus\Queueable;
@@ -9,7 +11,6 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use App\Enums\CvProcessingStatus;
 use Throwable;
 
 class ExtractCvDocument implements ShouldQueue
@@ -28,7 +29,8 @@ class ExtractCvDocument implements ShouldQueue
     ) {}
 
     public function handle(
-        CvDocumentExtractionService $extractor
+        CvDocumentExtractionService $textExtractor,
+        CvExtractorAgent $cvExtractor
     ): void {
         $document = CvDocument::findOrFail($this->cvDocumentId);
 
@@ -40,12 +42,19 @@ class ExtractCvDocument implements ShouldQueue
             'processing_status' => CvProcessingStatus::PROCESSING,
         ]);
 
-        $extractedText = $extractor->extract($document);
+        // Step 1: Extract the raw text from the uploaded file.
+        $extractedText = $textExtractor->extract($document);
 
+        // Step 2: Generate and validate the structured CV data.
+        $structuredData = $cvExtractor->extract($extractedText);
+
+        // Step 3: Persist the results only after both steps succeed.
         $document->update([
             'extracted_text' => $extractedText,
-            'processing_status' => CvProcessingStatus::COMPLETED,
+            'extracted_data' => $structuredData,
+            'extraction_schema_version' => $structuredData['schema_version'],
             'extracted_at' => now(),
+            'processing_status' => CvProcessingStatus::COMPLETED,
         ]);
     }
 
@@ -53,7 +62,11 @@ class ExtractCvDocument implements ShouldQueue
     {
         CvDocument::query()
             ->whereKey($this->cvDocumentId)
-            ->where('processing_status', '!=', CvProcessingStatus::COMPLETED->value)
+            ->where(
+                'processing_status',
+                '!=',
+                CvProcessingStatus::COMPLETED->value
+            )
             ->update([
                 'processing_status' => CvProcessingStatus::FAILED,
             ]);
